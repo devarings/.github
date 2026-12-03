@@ -134,12 +134,19 @@ jobs:
           set -euo pipefail
           python3 -I -B ci-tools/scripts/build_schemas_site.py --self-test
           mkdir -p src-repos dist-schemas
+          sources_tsv=$(python3 -c 'import json, os; items = json.loads(os.environ["SOURCES_JSON"]); assert items; print("\n".join(x["name"] + "\t" + x.get("ref", "main") for x in items))')
           src_args=()
           while IFS=$'\t' read -r rname rref; do
+            [ -n "$rname" ] || continue
             git clone --depth 1 --branch "$rref" "https://x-access-token:${GH_TOKEN}@github.com/${OWNER}/${rname}.git" "src-repos/${rname}"
             src_args+=(--source "${rname}=src-repos/${rname}")
-          done < <(python3 -c 'import json, os; [print(f"{x[\"name\"]}\t{x.get(\"ref\", \"main\")}") for x in json.loads(os.environ["SOURCES_JSON"])]')
+          done <<< "$sources_tsv"
+          if [ "${#src_args[@]}" -eq 0 ]; then
+            echo "ERROR: zero source repositories cloned" >&2
+            exit 1
+          fi
           python3 -I -B ci-tools/scripts/build_schemas_site.py "${src_args[@]}" --out dist-schemas
+          python3 -c 'import json; from pathlib import Path; idx = json.loads(Path("dist-schemas/index.json").read_text(encoding="utf-8")); assert len(idx.get("schemas", [])) > 0, "empty schema bundle"'
 
       - name: Upload schemas-devarings-com bundle
         if: inputs.upload_artifact != false
