@@ -54,9 +54,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Evaluate sibling repository token prerequisites
+        id: prereqs
+        env:
+          LINKED_REPOS: ${{ inputs.linked_repos }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          HAS_READER_KEY: ${{ secrets.ci_reader_private_key != '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$LINKED_REPOS" ] && [ -n "$CLIENT_ID" ] && [ "$HAS_READER_KEY" = "true" ]; then
+            echo "mint_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "mint_token=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Mint read-only token for linked siblings
         id: repo-token
-        if: inputs.linked_repos != '' && inputs.client_id != '' && secrets.ci_reader_private_key != ''
+        if: steps.prereqs.outputs.mint_token == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ inputs.client_id }}
