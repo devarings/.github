@@ -166,27 +166,49 @@ def build_bundle(
     }
     (out_dir / "index.json").write_text(json.dumps(index_doc, indent=2) + "\n", encoding="utf-8")
     (out_dir / "CNAME").write_text("schemas.devarings.com\n", encoding="utf-8")
-    headers_doc = (
+    header_blocks = [
         "/*\n"
         "  X-Content-Type-Options: nosniff\n"
         "  Referrer-Policy: no-referrer\n"
         "  X-Frame-Options: DENY\n"
-        "  Access-Control-Allow-Origin: *\n\n"
-        "/*.schema.json\n"
-        "  Content-Type: application/schema+json; charset=utf-8\n"
-        "  Cache-Control: public, max-age=300, stale-while-revalidate=86400\n\n"
-        "/*.vectors.json\n"
-        "  Content-Type: application/json; charset=utf-8\n"
-        "  Cache-Control: public, max-age=300, stale-while-revalidate=86400\n\n"
+        "  Access-Control-Allow-Origin: *"
+    ]
+    if schema_entries:
+        header_blocks.append(
+            "/*.schema.json\n"
+            "  Content-Type: application/schema+json; charset=utf-8\n"
+            "  Cache-Control: public, max-age=60, must-revalidate"
+        )
+    if conformance_entries:
+        header_blocks.append(
+            "/*.vectors.json\n"
+            "  Content-Type: application/json; charset=utf-8\n"
+            "  Cache-Control: public, max-age=60, must-revalidate"
+        )
+    header_blocks.extend([
         "/index.json\n"
         "  Content-Type: application/json; charset=utf-8\n"
-        "  Cache-Control: public, max-age=60, must-revalidate\n\n"
-        "/\n"
-        "  Cache-Control: public, max-age=60, must-revalidate\n\n"
-        "/index.html\n"
-        "  Cache-Control: public, max-age=60, must-revalidate\n"
+        "  Cache-Control: public, max-age=60, must-revalidate",
+        "/\n  Cache-Control: public, max-age=60, must-revalidate",
+        "/index.html\n  Cache-Control: public, max-age=60, must-revalidate",
+        "/404.html\n  Cache-Control: no-store",
+    ])
+    (out_dir / "_headers").write_text("\n\n".join(header_blocks) + "\n", encoding="utf-8")
+
+    not_found_html = (
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<title>404 — Schema Not Found</title>\n"
+        "<style>"
+        "body{font-family:system-ui,-apple-system,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem;color:#111;background:#faf9f5;line-height:1.5}"
+        "a{color:#0f5132;text-decoration:none}a:hover{text-decoration:underline}"
+        "</style>\n</head>\n"
+        "<body><h1>404 — Schema Not Found</h1>\n"
+        "<p>This schema is private, unpublished, or does not exist.</p>\n"
+        "<p><a href=\"/\">Registry Home</a> · <a href=\"/index.json\">index.json</a></p>\n"
+        "</body></html>\n"
     )
-    (out_dir / "_headers").write_text(headers_doc, encoding="utf-8")
+    (out_dir / "404.html").write_text(not_found_html, encoding="utf-8")
 
     if allowlist is not None and not schema_entries and not conformance_entries:
         html_doc = (
@@ -258,6 +280,7 @@ def run_self_test() -> list[str]:
             or len(idx["conformance"]) != 1
             or not (out / "CNAME").is_file()
             or not (out / "_headers").is_file()
+            or not (out / "404.html").is_file()
         ):
             return [f"unexpected bundle output: {idx}"]
         headers_text = (out / "_headers").read_text(encoding="utf-8")
@@ -267,8 +290,10 @@ def run_self_test() -> list[str]:
         if (
             "application/schema+json; charset=utf-8" not in headers_text
             or "Access-Control-Allow-Origin: *" not in headers_text
+            or "stale-while-revalidate" in headers_text
+            or "must-revalidate" not in headers_text
         ):
-            return ["_headers missing required Content-Type or CORS header"]
+            return ["_headers invalid Content-Type, CORS, or Cache-Control"]
         index_html = (out / "index.html").read_text(encoding="utf-8")
         if '<a href="alpha/1/item.schema.json">' not in index_html:
             return ["index.html missing clickable schema link"]
@@ -284,12 +309,17 @@ def run_self_test() -> list[str]:
             or idx_empty["schemas"] != []
             or idx_empty["conformance"] != []
             or json_files != ["index.json"]
+            or not (out_empty / "404.html").is_file()
         ):
             return [f"fail-closed allowlist=[] failed: idx={idx_empty} files={json_files}"]
+        empty_headers = (out_empty / "_headers").read_text(encoding="utf-8")
+        if "/*.schema.json" in empty_headers or "/*.vectors.json" in empty_headers:
+            return ["empty bundle _headers must not include /*.schema.json or /*.vectors.json"]
         empty_html = (out_empty / "index.html").read_text(encoding="utf-8")
+        empty_404 = (out_empty / "404.html").read_text(encoding="utf-8")
         empty_json_txt = (out_empty / "index.json").read_text(encoding="utf-8")
-        if "alpha" in empty_html or "beta" in empty_html or "alpha" in empty_json_txt or "beta" in empty_json_txt:
-            return ["fail-closed allowlist=[] leaked internal repo names into index.html or index.json"]
+        if any(name in txt for txt in (empty_html, empty_404, empty_json_txt) for name in ("alpha", "beta")):
+            return ["fail-closed allowlist=[] leaked internal repo names into public files"]
 
         # 3. Single-file allowlist
         idx_sub = build_bundle(
