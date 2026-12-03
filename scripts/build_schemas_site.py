@@ -111,17 +111,51 @@ def build_bundle(sources: list[tuple[str, Path, str | None]], out_dir: Path, hos
     }
     (out_dir / "index.json").write_text(json.dumps(index_doc, indent=2) + "\n", encoding="utf-8")
     (out_dir / "CNAME").write_text("schemas.devarings.com\n", encoding="utf-8")
+    headers_doc = (
+        "/*\n"
+        "  X-Content-Type-Options: nosniff\n"
+        "  Referrer-Policy: no-referrer\n"
+        "  X-Frame-Options: DENY\n"
+        "  Access-Control-Allow-Origin: *\n\n"
+        "/*.schema.json\n"
+        "  Content-Type: application/schema+json; charset=utf-8\n"
+        "  Cache-Control: public, max-age=300, stale-while-revalidate=86400\n\n"
+        "/*.vectors.json\n"
+        "  Content-Type: application/json; charset=utf-8\n"
+        "  Cache-Control: public, max-age=300, stale-while-revalidate=86400\n\n"
+        "/index.json\n"
+        "  Content-Type: application/json; charset=utf-8\n"
+        "  Cache-Control: public, max-age=60, must-revalidate\n\n"
+        "/\n"
+        "  Cache-Control: public, max-age=60, must-revalidate\n\n"
+        "/index.html\n"
+        "  Cache-Control: public, max-age=60, must-revalidate\n"
+    )
+    (out_dir / "_headers").write_text(headers_doc, encoding="utf-8")
 
     rows = "\n".join(
-        f"<tr><td><code>{html.escape(e['path'])}</code></td><td>{html.escape(e['source_repo'])}</td><td><code>{e['sha256'][:12]}</code></td></tr>"
+        f"<tr><td><a href=\"{html.escape(e['path'])}\"><code>{html.escape(e['path'])}</code></a></td>"
+        f"<td>{html.escape(e['source_repo'])}</td>"
+        f"<td><code>{html.escape(e['commit'][:12])}</code></td>"
+        f"<td>{e['bytes']}</td>"
+        f"<td><code>{e['sha256'][:12]}</code></td></tr>"
         for e in schema_entries + conformance_entries
     )
     html_doc = (
-        "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
         "<title>Devarings Schema Catalog</title>\n"
-        "<body><h1>Devarings Schemas & Conformance Catalog</h1>\n"
+        "<style>"
+        "body{font-family:system-ui,-apple-system,sans-serif;max-width:72rem;margin:2rem auto;padding:0 1rem;color:#111;background:#faf9f5}"
+        "code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}"
+        "table{border-collapse:collapse;width:100%;margin-top:1rem}"
+        "th,td{border:1px solid #d4d3cc;padding:.45rem .6rem;text-align:left}"
+        "th{background:#efede6;font-weight:600}"
+        "a{color:#0f5132;text-decoration:none}a:hover{text-decoration:underline}"
+        "</style>\n</head>\n"
+        "<body><h1>Devarings Schemas &amp; Conformance Catalog</h1>\n"
         f"<p>Schemas: {len(schema_entries)} | Conformance Suites: {len(conformance_entries)} | <a href=\"index.json\">index.json</a></p>\n"
-        "<table><thead><tr><th>Path</th><th>Source Repository</th><th>SHA-256</th></tr></thead>\n"
+        "<table><thead><tr><th>Path</th><th>Source Repository</th><th>Commit</th><th>Bytes</th><th>SHA-256</th></tr></thead>\n"
         f"<tbody>\n{rows}\n</tbody></table>\n</body></html>\n"
     )
     (out_dir / "index.html").write_text(html_doc, encoding="utf-8")
@@ -143,8 +177,25 @@ def run_self_test() -> list[str]:
         (b_dir / "contracts/spec.schema.json").write_text(json.dumps(s_b), encoding="utf-8")
 
         idx = build_bundle([("alpha", a_dir, "aaa"), ("beta", b_dir, "bbb")], out)
-        if len(idx["schemas"]) != 2 or len(idx["conformance"]) != 1 or not (out / "CNAME").is_file():
+        if (
+            len(idx["schemas"]) != 2
+            or len(idx["conformance"]) != 1
+            or not (out / "CNAME").is_file()
+            or not (out / "_headers").is_file()
+        ):
             return [f"unexpected bundle output: {idx}"]
+        headers_text = (out / "_headers").read_text(encoding="utf-8")
+        headers_blocks = [b for b in headers_text.strip().split("\n\n") if b.strip()]
+        if not headers_blocks or not headers_blocks[0].startswith("/*\n") or "Cache-Control" in headers_blocks[0]:
+            return ["_headers global block must not contain Cache-Control"]
+        if (
+            "application/schema+json; charset=utf-8" not in headers_text
+            or "Access-Control-Allow-Origin: *" not in headers_text
+        ):
+            return ["_headers missing required Content-Type or CORS header"]
+        index_html = (out / "index.html").read_text(encoding="utf-8")
+        if '<a href="alpha/1/item.schema.json">' not in index_html:
+            return ["index.html missing clickable schema link"]
         item_sha = hashlib.sha256((out / "alpha/1/item.schema.json").read_bytes()).hexdigest()
         if idx["schemas"][0]["sha256"] != item_sha:
             return ["sha256 mismatch in index.json"]

@@ -12,14 +12,47 @@ on:
         required: false
         type: string
         default: devarings
+      ci_tools_ref:
+        description: Git ref or SHA of the public .github workflow repository
+        required: false
+        type: string
+        default: main
       client_id:
         description: Optional GitHub App Client ID for reading private repositories
         required: false
         type: string
         default: ""
+      token_repositories:
+        description: Optional comma-separated list of private repositories to scope the read-only App token
+        required: false
+        type: string
+        default: ""
+      cloudflare_project:
+        description: Optional Cloudflare Pages project name to deploy the static bundle
+        required: false
+        type: string
+        default: ""
+      cloudflare_branch:
+        description: Cloudflare Pages branch name for deployment
+        required: false
+        type: string
+        default: main
+      cloudflare_account_id:
+        description: Optional Cloudflare Account ID for Cloudflare Pages deployment
+        required: false
+        type: string
+        default: ""
+      upload_artifact:
+        description: Whether to upload the built static bundle as a workflow artifact
+        required: false
+        type: boolean
+        default: true
     secrets:
       ci_reader_private_key:
         description: Optional GitHub App private key for reading private repositories
+        required: false
+      cloudflare_api_token:
+        description: Optional Cloudflare API token with Account Cloudflare Pages Edit permission
         required: false
   workflow_dispatch:
     inputs:
@@ -32,6 +65,11 @@ on:
         required: false
         type: string
         default: devarings
+      ci_tools_ref:
+        description: Git ref or SHA of the public .github workflow repository
+        required: false
+        type: string
+        default: main
 
 permissions:
   contents: read
@@ -45,6 +83,8 @@ jobs:
       - name: Check out public devarings/.github
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          repository: ${{ inputs.owner || 'devarings' }}/.github
+          ref: ${{ inputs.ci_tools_ref || 'main' }}
           path: ci-tools
           persist-credentials: false
 
@@ -55,7 +95,8 @@ jobs:
         with:
           client-id: ${{ inputs.client_id || vars.CI_READER_CLIENT_ID }}
           private-key: ${{ secrets.ci_reader_private_key }}
-          owner: ${{ inputs.owner }}
+          owner: ${{ inputs.owner || 'devarings' }}
+          repositories: ${{ inputs.token_repositories }}
           permission-contents: read
 
       - name: Set up Python 3.12
@@ -66,7 +107,7 @@ jobs:
       - name: Aggregate schemas and signed SHA-256 index
         env:
           SOURCES_JSON: ${{ inputs.sources_json }}
-          OWNER: ${{ inputs.owner }}
+          OWNER: ${{ inputs.owner || 'devarings' }}
           GH_TOKEN: ${{ steps.repo-token.outputs.token || github.token }}
         run: |
           set -euo pipefail
@@ -80,8 +121,60 @@ jobs:
           python3 -I -B ci-tools/scripts/build_schemas_site.py "${src_args[@]}" --out dist-schemas
 
       - name: Upload schemas-devarings-com bundle
+        if: inputs.upload_artifact != false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: schemas-devarings-com
           path: dist-schemas
           if-no-files-found: error
+
+      - name: Ensure Cloudflare Pages project exists
+        if: inputs.cloudflare_project != '' && inputs.cloudflare_account_id != '' && secrets.cloudflare_api_token != ''
+        env:
+          CF_API_TOKEN: ${{ secrets.cloudflare_api_token }}
+          CF_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          CF_PROJECT: ${{ inputs.cloudflare_project }}
+          CF_BRANCH: ${{ inputs.cloudflare_branch || 'main' }}
+        run: |
+          set -euo pipefail
+          api_base="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/pages/projects"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${CF_API_TOKEN}" \
+            "${api_base}/${CF_PROJECT}")
+          if [ "$status" = "200" ]; then
+            echo "Cloudflare Pages project ${CF_PROJECT} already exists."
+            exit 0
+          fi
+          if [ "$status" != "404" ]; then
+            echo "ERROR unexpected status ${status} querying Cloudflare Pages project ${CF_PROJECT}" >&2
+            exit 1
+          fi
+          payload=$(python3 -c 'import json, os; print(json.dumps({"name": os.environ["CF_PROJECT"], "production_branch": os.environ["CF_BRANCH"]}))')
+          create_body=$(mktemp)
+          create_status=$(curl -sS -o "$create_body" -w '%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer ${CF_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$payload" \
+            "$api_base")
+          if [ "$create_status" != "200" ] && [ "$create_status" != "201" ]; then
+            echo "ERROR creating Cloudflare Pages project ${CF_PROJECT} (HTTP ${create_status})" >&2
+            cat "$create_body" >&2
+            rm -f "$create_body"
+            exit 1
+          fi
+          rm -f "$create_body"
+          echo "Created Cloudflare Pages project ${CF_PROJECT}."
+
+      - name: Deploy schemas bundle to Cloudflare Pages
+        if: inputs.cloudflare_project != '' && inputs.cloudflare_account_id != '' && secrets.cloudflare_api_token != ''
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.cloudflare_api_token }}
+          accountId: ${{ inputs.cloudflare_account_id }}
+          packageManager: npm
+          command: pages deploy dist-schemas --project-name=${{ inputs.cloudflare_project }} --branch=${{ inputs.cloudflare_branch || 'main' }} --commit-dirty=true
+
+      - name: Notice when Cloudflare Pages credentials are not configured
+        if: inputs.cloudflare_project != '' && (inputs.cloudflare_account_id == '' || secrets.cloudflare_api_token == '')
+        run: echo "::warning::Cloudflare Pages deployment skipped: configure CLOUDFLARE_ACCOUNT_ID variable and CLOUDFLARE_API_TOKEN secret on the calling repository."
