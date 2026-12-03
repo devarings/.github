@@ -1,0 +1,87 @@
+name: Reusable Static Schemas & Conformance Bundle
+
+on:
+  workflow_call:
+    inputs:
+      sources_json:
+        description: JSON array of source repositories ({name, ref}) containing contracts/ and conformance/1/
+        required: true
+        type: string
+      owner:
+        description: GitHub organization owner login
+        required: false
+        type: string
+        default: devarings
+      client_id:
+        description: Optional GitHub App Client ID for reading private repositories
+        required: false
+        type: string
+        default: ""
+    secrets:
+      ci_reader_private_key:
+        description: Optional GitHub App private key for reading private repositories
+        required: false
+  workflow_dispatch:
+    inputs:
+      sources_json:
+        description: JSON array of source repositories ({name, ref})
+        required: true
+        type: string
+      owner:
+        description: GitHub organization owner login
+        required: false
+        type: string
+        default: devarings
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build signed schemas bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out public devarings/.github
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: ci-tools
+          persist-credentials: false
+
+      - name: Mint read-only token for source repositories
+        id: repo-token
+        if: (inputs.client_id != '' || vars.CI_READER_CLIENT_ID != '') && secrets.ci_reader_private_key != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.client_id || vars.CI_READER_CLIENT_ID }}
+          private-key: ${{ secrets.ci_reader_private_key }}
+          owner: ${{ inputs.owner }}
+          permission-contents: read
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Aggregate schemas and signed SHA-256 index
+        env:
+          SOURCES_JSON: ${{ inputs.sources_json }}
+          OWNER: ${{ inputs.owner }}
+          GH_TOKEN: ${{ steps.repo-token.outputs.token || github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -B ci-tools/scripts/build_schemas_site.py --self-test
+          mkdir -p src-repos dist-schemas
+          src_args=()
+          while IFS=$'\t' read -r rname rref; do
+            git clone --depth 1 --branch "$rref" "https://x-access-token:${GH_TOKEN}@github.com/${OWNER}/${rname}.git" "src-repos/${rname}"
+            src_args+=(--source "${rname}=src-repos/${rname}")
+          done < <(python3 -c 'import json, os; [print(f"{x[\"name\"]}\t{x.get(\"ref\", \"main\")}") for x in json.loads(os.environ["SOURCES_JSON"])]')
+          python3 -I -B ci-tools/scripts/build_schemas_site.py "${src_args[@]}" --out dist-schemas
+
+      - name: Upload schemas-devarings-com bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schemas-devarings-com
+          path: dist-schemas
+          if-no-files-found: error

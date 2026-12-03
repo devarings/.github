@@ -1,0 +1,134 @@
+name: Reusable Downstream Linked Matrix Gate
+
+on:
+  workflow_call:
+    inputs:
+      upstream_repo:
+        description: Calling repository short name (for example platform-foundation or identity-spec)
+        required: true
+        type: string
+      downstream_matrix_json:
+        description: JSON array of downstream objects ({repo, extra_repo, token_repos, install_ffmpeg, playwright_pkg})
+        required: false
+        type: string
+        default: "[]"
+      owner:
+        description: GitHub organization owner login
+        required: false
+        type: string
+        default: devarings
+      client_id:
+        description: GitHub App Client ID used to mint short-lived read tokens for linked repositories
+        required: false
+        type: string
+        default: ""
+    secrets:
+      ci_reader_private_key:
+        description: GitHub App private key for reading sibling repositories in linked CI checks
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan downstream verification matrix
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.eval.outputs.should_run }}
+      matrix: ${{ steps.eval.outputs.matrix }}
+    steps:
+      - name: Validate matrix and token prerequisites
+        id: eval
+        env:
+          MATRIX_RAW: ${{ inputs.downstream_matrix_json }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          HAS_KEY: ${{ secrets.ci_reader_private_key != '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLIENT_ID" ] || [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::Downstream matrix skipped: CI_READER_CLIENT_ID or CI_READER_PRIVATE_KEY is not configured on caller repository."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$MATRIX_RAW" ] || [ "$MATRIX_RAW" = "[]" ]; then
+            echo "::notice::Downstream matrix skipped: empty downstream_matrix_json."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "matrix=$MATRIX_RAW" >> "$GITHUB_OUTPUT"
+
+  downstream:
+    name: Downstream (${{ matrix.repo }})
+    needs: plan
+    if: needs.plan.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Mint read-only token for linked repositories
+        id: repo-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.client_id }}
+          private-key: ${{ secrets.ci_reader_private_key }}
+          owner: ${{ inputs.owner }}
+          repositories: ${{ matrix.token_repos }}
+          permission-contents: read
+
+      - name: Check out calling upstream commit (${{ inputs.upstream_repo }})
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: ${{ inputs.upstream_repo }}
+          persist-credentials: false
+
+      - name: Check out downstream repository (${{ matrix.repo }})
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: ${{ inputs.owner }}/${{ matrix.repo }}
+          path: ${{ matrix.repo }}
+          token: ${{ steps.repo-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Check out extra linked sibling (${{ matrix.extra_repo }})
+        if: matrix.extra_repo != ''
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: ${{ inputs.owner }}/${{ matrix.extra_repo }}
+          path: ${{ matrix.extra_repo }}
+          token: ${{ steps.repo-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Set up pinned toolchain with mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          working_directory: ${{ matrix.repo }}
+
+      - name: Install wasm32 Rust target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Install FFmpeg runtime
+        if: matrix.install_ffmpeg == true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install downstream workspace and Playwright runtime
+        working-directory: ${{ matrix.repo }}
+        env:
+          PW_PKG: ${{ matrix.playwright_pkg }}
+        run: |
+          just install
+          if [ -n "$PW_PKG" ]; then
+            pnpm --filter "$PW_PKG" exec playwright-core install --with-deps chromium
+          fi
+
+      - name: Run full downstream gate
+        working-directory: ${{ matrix.repo }}
+        run: just check

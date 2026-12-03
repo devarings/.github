@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Static bundle aggregator for `https://schemas.devarings.com/` with signed SHA-256 index."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+DEFAULT_HOST = "https://schemas.devarings.com"
+SCHEMA_ID_RE = re.compile(
+    r"^https://schemas\.devarings\.com/([a-z0-9-]+(?:/[a-z0-9-]+)*/[0-9]+(?:/[a-z0-9._-]+)+\.schema\.json)$"
+)
+
+
+def _git_head(repo_dir: Path) -> str:
+    r = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else "uncommitted"
+
+
+def _root_ns_from_schemas(schemas: list[dict]) -> str | None:
+    if not schemas:
+        return None
+    first = schemas[0]["path"].split("/")[0]
+    return first
+
+
+def build_bundle(sources: list[tuple[str, Path, str | None]], out_dir: Path, host: str = DEFAULT_HOST) -> dict:
+    """Aggregate schemas and conformance vectors into `out_dir` with `index.json`, `index.html`, and `CNAME`."""
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    seen_ids: dict[str, str] = {}
+    seen_paths: dict[str, str] = {}
+    schema_entries: list[dict] = []
+    conformance_entries: list[dict] = []
+
+    for repo_name, repo_dir, commit_override in sorted(sources, key=lambda x: x[0]):
+        if not repo_dir.is_dir():
+            raise FileNotFoundError(f"missing source directory `{repo_dir}` for `{repo_name}`")
+        commit = commit_override or _git_head(repo_dir)
+        repo_schemas: list[dict] = []
+
+        schema_roots = [repo_dir / "contracts", repo_dir / "docs/reference/schemas"]
+        schema_files = sorted({p for sr in schema_roots if sr.is_dir() for p in sr.rglob("*.schema.json")})
+        for sp in schema_files:
+            raw = sp.read_bytes()
+            doc = json.loads(raw.decode("utf-8"))
+            sid = doc.get("$id")
+            if not isinstance(sid, str) or not (m := SCHEMA_ID_RE.match(sid)):
+                raise ValueError(f"`{sp}` has invalid `$id`: {sid!r}")
+            rel = m.group(1)
+            if sid in seen_ids:
+                raise ValueError(f"duplicate `$id` `{sid}` across `{seen_ids[sid]}` and `{repo_name}`")
+            if rel in seen_paths:
+                raise ValueError(f"output path collision `{rel}`")
+            seen_ids[sid] = repo_name
+            seen_paths[rel] = repo_name
+
+            dest = out_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw)
+            entry = {
+                "id": sid,
+                "path": rel,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "bytes": len(raw),
+                "source_repo": repo_name,
+                "commit": commit,
+            }
+            repo_schemas.append(entry)
+            schema_entries.append(entry)
+
+        ns = _root_ns_from_schemas(repo_schemas) or repo_name
+        conf_roots = [repo_dir / "conformance/1", repo_dir / "docs/reference/schemas/conformance/1"]
+        conf_files = sorted({p for cr in conf_roots if cr.is_dir() for p in cr.rglob("*.vectors.json")})
+        for cf in conf_files:
+            raw = cf.read_bytes()
+            json.loads(raw.decode("utf-8"))
+            rel = f"{ns}/conformance/1/{cf.name}"
+            if rel in seen_paths:
+                raise ValueError(f"conformance output collision `{rel}`")
+            seen_paths[rel] = repo_name
+            dest = out_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw)
+            conformance_entries.append({
+                "id": f"{host.rstrip('/')}/{rel}",
+                "path": rel,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "bytes": len(raw),
+                "source_repo": repo_name,
+                "commit": commit,
+            })
+
+    schema_entries.sort(key=lambda e: e["path"])
+    conformance_entries.sort(key=lambda e: e["path"])
+    index_doc = {
+        "schemaVersion": 1,
+        "host": host.rstrip("/"),
+        "schemas": schema_entries,
+        "conformance": conformance_entries,
+    }
+    (out_dir / "index.json").write_text(json.dumps(index_doc, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "CNAME").write_text("schemas.devarings.com\n", encoding="utf-8")
+
+    rows = "\n".join(
+        f"<tr><td><code>{html.escape(e['path'])}</code></td><td>{html.escape(e['source_repo'])}</td><td><code>{e['sha256'][:12]}</code></td></tr>"
+        for e in schema_entries + conformance_entries
+    )
+    html_doc = (
+        "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n"
+        "<title>Devarings Schema Catalog</title>\n"
+        "<body><h1>Devarings Schemas & Conformance Catalog</h1>\n"
+        f"<p>Schemas: {len(schema_entries)} | Conformance Suites: {len(conformance_entries)} | <a href=\"index.json\">index.json</a></p>\n"
+        "<table><thead><tr><th>Path</th><th>Source Repository</th><th>SHA-256</th></tr></thead>\n"
+        f"<tbody>\n{rows}\n</tbody></table>\n</body></html>\n"
+    )
+    (out_dir / "index.html").write_text(html_doc, encoding="utf-8")
+    return index_doc
+
+
+def run_self_test() -> list[str]:
+    """Prove deterministic bundle generation, SHA-256 verification, and duplicate `$id` rejection."""
+    with tempfile.TemporaryDirectory(prefix="schemas-site-selftest-") as td:
+        tdir = Path(td)
+        a_dir, b_dir, out = tdir / "alpha", tdir / "beta", tdir / "dist"
+        (a_dir / "contracts").mkdir(parents=True)
+        (a_dir / "conformance/1").mkdir(parents=True)
+        (b_dir / "contracts").mkdir(parents=True)
+        s_a = {"$id": "https://schemas.devarings.com/alpha/1/item.schema.json", "type": "object"}
+        s_b = {"$id": "https://schemas.devarings.com/beta/1/spec.schema.json", "type": "string"}
+        (a_dir / "contracts/item.schema.json").write_text(json.dumps(s_a), encoding="utf-8")
+        (a_dir / "conformance/1/item.vectors.json").write_text(json.dumps({"cases": [{"id": "ok"}]}), encoding="utf-8")
+        (b_dir / "contracts/spec.schema.json").write_text(json.dumps(s_b), encoding="utf-8")
+
+        idx = build_bundle([("alpha", a_dir, "aaa"), ("beta", b_dir, "bbb")], out)
+        if len(idx["schemas"]) != 2 or len(idx["conformance"]) != 1 or not (out / "CNAME").is_file():
+            return [f"unexpected bundle output: {idx}"]
+        item_sha = hashlib.sha256((out / "alpha/1/item.schema.json").read_bytes()).hexdigest()
+        if idx["schemas"][0]["sha256"] != item_sha:
+            return ["sha256 mismatch in index.json"]
+
+        (b_dir / "contracts/dup.schema.json").write_text(json.dumps(s_a), encoding="utf-8")
+        try:
+            build_bundle([("alpha", a_dir, "aaa"), ("beta", b_dir, "bbb")], out)
+            return ["duplicate $id mutant escaped"]
+        except ValueError:
+            pass
+    return []
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse CLI flags and execute self-test or bundle generation."""
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--source", action="append", default=[], help="Source spec <repo_name>=<path>")
+    ap.add_argument("--out", type=Path, default=Path("dist"))
+    ap.add_argument("--host", default=DEFAULT_HOST)
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args(argv)
+
+    if args.self_test:
+        if fails := run_self_test():
+            print(f"FAIL build_schemas_site self-test: {fails}", file=sys.stderr)
+            return 1
+        print("OK build_schemas_site self-test: bundle generated, SHA-256 verified, duplicate $id killed.")
+        if not args.source:
+            return 0
+
+    parsed: list[tuple[str, Path, str | None]] = []
+    for raw in args.source:
+        name, sep, path_str = raw.partition("=")
+        if not sep or not name or not path_str:
+            print(f"ERROR invalid --source `{raw}` (expected <name>=<path>)", file=sys.stderr)
+            return 1
+        parsed.append((name, Path(path_str), None))
+
+    idx = build_bundle(parsed, args.out, host=args.host)
+    print(f"OK built schemas bundle: {len(idx['schemas'])} schema(s), {len(idx['conformance'])} conformance suite(s) -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

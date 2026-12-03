@@ -1,0 +1,158 @@
+name: Reusable Bimodal Publish (DEC-0137)
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Pack and verify artifacts without pushing to registries
+        required: false
+        type: boolean
+        default: true
+      publish_npm:
+        description: Inspect and pack non-private npm packages under packages/*
+        required: false
+        type: boolean
+        default: true
+      rust_crate_dir:
+        description: Optional relative crate directory to verify/package via Cargo
+        required: false
+        type: string
+        default: ""
+      publish_python:
+        description: Build Python sdist and wheel via uv build
+        required: false
+        type: boolean
+        default: false
+      linked_repos:
+        description: Comma-separated sibling repositories to check out alongside caller
+        required: false
+        type: string
+        default: ""
+      owner:
+        description: GitHub organization owner login
+        required: false
+        type: string
+        default: devarings
+      client_id:
+        description: Optional GitHub App Client ID for checking out private linked siblings
+        required: false
+        type: string
+        default: ""
+    secrets:
+      ci_reader_private_key:
+        description: Optional GitHub App private key for linked siblings
+        required: false
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+jobs:
+  package-and-publish:
+    name: Pack & bimodal publish verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Mint read-only token for linked siblings
+        id: repo-token
+        if: inputs.linked_repos != '' && inputs.client_id != '' && secrets.ci_reader_private_key != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.client_id }}
+          private-key: ${{ secrets.ci_reader_private_key }}
+          owner: ${{ inputs.owner }}
+          repositories: ${{ inputs.linked_repos }}
+          permission-contents: read
+
+      - name: Check out caller repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: caller
+          persist-credentials: false
+
+      - name: Check out linked sibling repositories
+        if: inputs.linked_repos != ''
+        env:
+          GH_TOKEN: ${{ steps.repo-token.outputs.token || github.token }}
+          LINKED_REPOS: ${{ inputs.linked_repos }}
+          OWNER: ${{ inputs.owner }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a repos <<< "$LINKED_REPOS"
+          for r in "${repos[@]}"; do
+            r_trim="$(echo "$r" | xargs)"
+            [ -n "$r_trim" ] || continue
+            git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${OWNER}/${r_trim}.git" "$r_trim"
+          done
+
+      - name: Set up pinned toolchain with mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          working_directory: caller
+
+      - name: Install wasm32 Rust target
+        if: inputs.rust_crate_dir != ''
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Run full repository gate
+        working-directory: caller
+        run: just install && just check
+
+      - name: Pack & verify bimodal artifacts
+        working-directory: caller
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_NPM: ${{ inputs.publish_npm }}
+          RUST_CRATE_DIR: ${{ inputs.rust_crate_dir }}
+          PUBLISH_PYTHON: ${{ inputs.publish_python }}
+          NPM_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p .scratch/release/npm .scratch/release/rust .scratch/release/python
+          if [ "$PUBLISH_NPM" = "true" ] && [ -d packages ]; then
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const { execFileSync } = require("node:child_process");
+              const dryRun = process.env.DRY_RUN !== "false";
+              let packed = 0;
+              for (const ent of fs.readdirSync("packages").sort()) {
+                const pjPath = path.join("packages", ent, "package.json");
+                if (!fs.existsSync(pjPath)) continue;
+                const pkg = JSON.parse(fs.readFileSync(pjPath, "utf8"));
+                if (pkg.private) {
+                  console.log(`STAGED (private linked): ${pkg.name}`);
+                  continue;
+                }
+                const outDir = path.resolve(".scratch/release/npm");
+                execFileSync("pnpm", ["--dir", path.join("packages", ent), "pack", "--pack-destination", outDir], { stdio: "inherit" });
+                packed += 1;
+              }
+              if (!dryRun && packed === 0) {
+                console.error("ERROR: dry_run=false requested for npm publish, but all packages/* remain private: true");
+                process.exit(1);
+              }
+              console.log(`NPM summary: packed=${packed}, dry_run=${dryRun}`);
+            '
+            if [ "$DRY_RUN" != "true" ]; then
+              for tgz in .scratch/release/npm/*.tgz; do
+                [ -f "$tgz" ] || continue
+                npm publish "$tgz" --registry=https://npm.pkg.github.com --//npm.pkg.github.com/:_authToken="$NPM_TOKEN" --provenance=false
+              done
+            fi
+          fi
+          if [ -n "$RUST_CRATE_DIR" ]; then
+            cargo package --manifest-path "${RUST_CRATE_DIR}/Cargo.toml" --locked --no-verify
+            find . -name '*.crate' -exec cp {} .scratch/release/rust/ \;
+          fi
+          if [ "$PUBLISH_PYTHON" = "true" ] && [ -f pyproject.toml ]; then
+            uv build --out-dir .scratch/release/python
+          fi
+
+      - name: Upload packed bimodal release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bimodal-release-artifacts
+          path: caller/.scratch/release
+          if-no-files-found: warn
