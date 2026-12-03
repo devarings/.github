@@ -47,6 +47,11 @@ on:
         required: false
         type: boolean
         default: true
+      public_allowlist_json:
+        description: JSON array of fnmatch path patterns exposed publicly (fail-closed empty list by default)
+        required: false
+        type: string
+        default: "[]"
     secrets:
       ci_reader_private_key:
         description: Optional GitHub App private key for reading private repositories
@@ -128,12 +133,13 @@ jobs:
       - name: Aggregate schemas and signed SHA-256 index
         env:
           SOURCES_JSON: ${{ inputs.sources_json }}
+          PUBLIC_ALLOWLIST_JSON: ${{ inputs.public_allowlist_json || '[]' }}
           OWNER: ${{ inputs.owner || 'devarings' }}
           GH_TOKEN: ${{ steps.repo-token.outputs.token || github.token }}
         run: |
           set -euo pipefail
           python3 -I -B ci-tools/scripts/build_schemas_site.py --self-test
-          mkdir -p src-repos dist-schemas
+          mkdir -p src-repos dist-internal dist-public
           sources_tsv=$(python3 -c 'import json, os; items = json.loads(os.environ["SOURCES_JSON"]); assert items; print("\n".join(x["name"] + "\t" + x.get("ref", "main") for x in items))')
           src_args=()
           while IFS=$'\t' read -r rname rref; do
@@ -145,15 +151,16 @@ jobs:
             echo "ERROR: zero source repositories cloned" >&2
             exit 1
           fi
-          python3 -I -B ci-tools/scripts/build_schemas_site.py "${src_args[@]}" --out dist-schemas
-          python3 -c 'import json; from pathlib import Path; idx = json.loads(Path("dist-schemas/index.json").read_text(encoding="utf-8")); assert len(idx.get("schemas", [])) > 0, "empty schema bundle"'
+          python3 -I -B ci-tools/scripts/build_schemas_site.py "${src_args[@]}" --out dist-internal
+          python3 -c 'import json; from pathlib import Path; idx = json.loads(Path("dist-internal/index.json").read_text(encoding="utf-8")); assert len(idx.get("schemas", [])) > 0, "empty schema bundle"'
+          python3 -I -B ci-tools/scripts/build_schemas_site.py "${src_args[@]}" --allowlist-json "$PUBLIC_ALLOWLIST_JSON" --out dist-public
 
       - name: Upload schemas-devarings-com bundle
         if: inputs.upload_artifact != false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: schemas-devarings-com
-          path: dist-schemas
+          path: dist-public
           if-no-files-found: error
 
       - name: Ensure Cloudflare Pages project exists
@@ -201,7 +208,7 @@ jobs:
           apiToken: ${{ secrets.cloudflare_api_token }}
           accountId: ${{ inputs.cloudflare_account_id }}
           packageManager: npm
-          command: pages deploy dist-schemas --project-name=${{ inputs.cloudflare_project }} --branch=${{ inputs.cloudflare_branch || 'main' }} --commit-dirty=true
+          command: pages deploy dist-public --project-name=${{ inputs.cloudflare_project }} --branch=${{ inputs.cloudflare_branch || 'main' }} --commit-dirty=true
 
       - name: Notice when Cloudflare Pages credentials are not configured
         if: inputs.cloudflare_project != '' && steps.prereqs.outputs.deploy_cloudflare != 'true'
