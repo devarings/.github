@@ -1,0 +1,40 @@
+name: Reusable PR Title Conventional Commits Lint
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-title-lint:
+    name: Lint PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate Conventional Commit PR title
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr || typeof pr.title !== 'string') {
+              core.setFailed('No pull_request.title found in event payload. Invoke this workflow on pull_request events.');
+              return;
+            }
+            const title = pr.title;
+            const pattern = /^(feat|fix|chore|ci|docs|refactor|perf|test|build|revert|security)(\([a-z0-9._\/-]+\))?!?: .+$/;
+            if (!pattern.test(title)) {
+              core.setFailed([
+                `PR title "${title}" does not match Conventional Commits.`,
+                'Expected: <type>[(<scope>)][!]: <summary>',
+                'Allowed types: feat, fix, chore, ci, docs, refactor, perf, test, build, revert, security',
+                'Examples:',
+                '  feat(api): add idempotency key header',
+                '  fix: handle empty config response',
+                '  chore(deps)!: upgrade runtime baseline',
+                '  security(ci): pin actions to commit SHAs',
+              ].join('\n'));
+              return;
+            }
+            core.info(`PR title matches Conventional Commits: "${title}"`);

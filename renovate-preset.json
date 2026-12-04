@@ -1,0 +1,71 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Shared Renovate preset for Devarings repositories (github-actions, terraform, npm/pnpm, cargo, pep621, and mise).",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigestsToSemver"
+  ],
+  "schedule": [
+    "before 7am on monday"
+  ],
+  "timezone": "UTC",
+  "packageRules": [
+    {
+      "description": "Group non-major patch updates across supported Devarings ecosystems",
+      "matchManagers": [
+        "github-actions",
+        "terraform",
+        "npm",
+        "cargo",
+        "pep621",
+        "mise",
+        "custom.regex"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "groupName": "non-major patch updates",
+      "groupSlug": "all-patch"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Track explicitly annotated dependencies in mise.toml files",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)\\.?mise\\.toml$/",
+        "/(^|/)\\.config/mise\\.toml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>[a-z-]+)\\s+depName=(?<depName>[^\\s]+)(?:\\s+versioning=(?<versioning>[^\\s]+))?\\s*\\n[A-Za-z0-9_.-]+\\s*=\\s*[\"']?v?(?<currentValue>[^\"'\\s]+)[\"']?"
+      ],
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    },
+    {
+      "description": "Track tofu_version inputs in GitHub Actions workflows",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "tofu_version:\\s*[\"']?v?(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)[\"']?"
+      ],
+      "depNameTemplate": "opentofu/opentofu",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Track tflint_version inputs in GitHub Actions workflows",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "tflint_version:\\s*[\"']?v?(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)[\"']?"
+      ],
+      "depNameTemplate": "terraform-linters/tflint",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    }
+  ]
+}

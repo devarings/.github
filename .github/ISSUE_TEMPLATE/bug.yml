@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report an unexpected problem or regression
+title: "[Bug]: "
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** report security vulnerabilities in public issues. See our [Security Policy](https://github.com/devarings/.github/blob/main/SECURITY.md).
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, inputs, or configuration needed to reproduce the issue.
+      placeholder: |
+        1. Run '...'
+        2. Observe '...'
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment & version
+      description: Commit SHA, release version, OS, and relevant toolchain versions.
+    validations:
+      required: false

@@ -1,0 +1,34 @@
+name: RFC / Architecture Proposal
+description: Propose an architecture decision record or cross-repo design change
+title: "[RFC]: "
+type: RFC
+body:
+  - type: input
+    id: scope
+    attributes:
+      label: Affected repositories or contracts
+      description: List the repositories, schemas, or specifications impacted.
+      placeholder: "e.g. orchestra, platform-foundation, infra"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context & problem statement
+      description: Background, constraints, and decision drivers.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Proposed design / decision
+      description: Detailed architecture, contract changes, and trade-offs.
+    validations:
+      required: true
+  - type: textarea
+    id: migration
+    attributes:
+      label: Compatibility, security & rollback impact
+      description: Breaking-change impact, security posture, and rollback or deprecation path.
+    validations:
+      required: true

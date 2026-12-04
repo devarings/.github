@@ -1,0 +1,33 @@
+name: Feature Request
+description: Propose a new capability or enhancement
+title: "[Feature]: "
+type: Feature
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / motivation
+      description: What friction, gap, or use case does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the desired interface, workflow, or outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing standards, protocols, or tools evaluated.
+    validations:
+      required: false
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Observable tests, checks, or receipts required to verify completion.
+    validations:
+      required: false

@@ -1,0 +1,26 @@
+name: Task
+description: Track a scoped engineering or maintenance task
+title: "[Task]: "
+type: Task
+body:
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: Scoped unit of work and why it is needed.
+    validations:
+      required: true
+  - type: textarea
+    id: deliverables
+    attributes:
+      label: Deliverables & constraints
+      description: Files, modules, or systems in scope and invariants to preserve.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification plan
+      description: Commands, tests, or checks required before closing.
+    validations:
+      required: true

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   self-test:
-    name: Verify reusable CI scripts
+    name: Verify reusable CI scripts and org configs
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -28,3 +28,24 @@ jobs:
         run: |
           python3 -I -B scripts/check_schema_breaking.py --self-test
           python3 -I -B scripts/build_schemas_site.py --self-test
+
+      - name: Validate YAML, JSON, and workflow Action SHA pinning
+        run: |
+          set -euo pipefail
+          python3 -I -B -m json.tool renovate-preset.json >/dev/null
+          echo "JSON OK: renovate-preset.json"
+          if python3 -I -B -c "import yaml" 2>/dev/null; then
+            python3 -I -B -c 'import glob, pathlib, yaml; files = sorted(glob.glob(".github/**/*.yml", recursive=True)); assert files, "no YAML files found"; [(yaml.safe_load(pathlib.Path(p).read_text(encoding="utf-8")), print(f"YAML OK: {p}")) for p in files]'
+          elif command -v ruby >/dev/null 2>&1; then
+            ruby -ryaml -e 'files = Dir.glob(".github/**/*.yml").sort; abort("no YAML files found") if files.empty?; files.each { |f| YAML.safe_load_file(f, aliases: true); puts "YAML OK: #{f}" }'
+          elif command -v yq >/dev/null 2>&1; then
+            shopt -s globstar
+            for f in .github/**/*.yml; do
+              yq eval '.' "$f" >/dev/null
+              echo "YAML OK: $f"
+            done
+          else
+            echo "ERROR: no YAML parser available (PyYAML, ruby, or yq)" >&2
+            exit 1
+          fi
+          python3 -I -B -c 'import glob, pathlib, re, sys; pin_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$"); uses_re = re.compile(r"^\s*(?:-\s+)?uses:\s*(.+)$"); bad = [f"{p}:{i}: {t}" for p in sorted(glob.glob(".github/workflows/*.yml")) for i, l in enumerate(pathlib.Path(p).read_text(encoding="utf-8").splitlines(), 1) if (m := uses_re.match(l)) and not (t := m.group(1).split("#", 1)[0].strip().strip("\"" + chr(39))).startswith("./") and not pin_re.match(t)]; bad and (print("\n".join(bad), file=sys.stderr), sys.exit(1)); print("SHA pin check OK across .github/workflows/*.yml")'
